@@ -44,19 +44,55 @@ test("no picture from the camera keeps the old last screen and announces nothing
   assert.equal(calls, 2);
 });
 
-test("a camera too slow for the first try gets a second, longer one", async () => {
+test("the first try waits out the NVR warm-up; a quick failure gets a second try in the time left", async () => {
   const opts = [];
+  let clock = 0;
   const { ctx, dir, sent } = ctxWith({
     snapshotLive: async (o) => {
       opts.push(o);
-      if (opts.length === 1) throw new Error("live stream failed to start (warm-timeout)");
+      if (opts.length === 1) {
+        clock += 5000; // the call dropped after 5 s
+        throw new Error("live stream failed to start (source-error)");
+      }
       return { jpeg: Buffer.from("AWAKE") };
     },
   });
+  ctx.now = () => clock;
   assert.deepEqual(await takeScreenshot(ctx, "CAM1"), { bytes: 5 });
-  assert.deepEqual(opts, [undefined, { timeoutMs: 40000 }]);
+  assert.deepEqual(opts, [{ timeoutMs: 55000 }, { timeoutMs: 55000 }]);
   assert.equal(fs.readFileSync(path.join(dir, "last-live-CAM1.jpg"), "utf8"), "AWAKE");
   assert.deepEqual(sent, [{ event: "lastScreenUpdated", deviceSn: "CAM1" }]);
+});
+
+test("no second try when the first used up the time Home Assistant waits", async () => {
+  let calls = 0;
+  let clock = 0;
+  const { ctx } = ctxWith({
+    snapshotLive: async (o) => {
+      calls++;
+      clock += o.timeoutMs + 1000; // gave up after its whole wait
+      throw new Error("no clean keyframe");
+    },
+  });
+  ctx.now = () => clock;
+  await assert.rejects(takeScreenshot(ctx, "CAM1"), /no clean keyframe/);
+  assert.equal(calls, 1);
+});
+
+test("the second try only gets what is left of the budget", async () => {
+  const opts = [];
+  let clock = 0;
+  const { ctx } = ctxWith({
+    snapshotLive: async (o) => {
+      opts.push(o);
+      clock += opts.length === 1 ? 40000 : 0;
+      if (opts.length === 1) throw new Error("source-error");
+      return { jpeg: Buffer.from("X") };
+    },
+  });
+  ctx.now = () => clock;
+  await takeScreenshot(ctx, "CAM1");
+  assert.deepEqual(opts, [{ timeoutMs: 55000 }, { timeoutMs: 30000 }]);
 });
 
 test("two failed tries report the camera's own error", async () => {
