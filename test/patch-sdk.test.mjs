@@ -110,3 +110,28 @@ test("[fork] POWER_MAINS_MODELS makes a battery-capable model wired; unset chang
 test("[fork] a changed SDK fails the patch loudly", () => {
   assert.throws(() => patchSdk("var somethingElse = 1;"), /isNvrMediaCamera not found/);
 });
+
+test("[fork] the NVR media call gets the NVR_WARM_TIMEOUT_MS warm-up deadline (45 s by default)", () => {
+  const nvr = [
+    "class P { call(route, key, make, recordError, warmTimeoutMs) { return warmTimeoutMs; }",
+    "  nvr(route) { return this.call(route, 1, 2, \"record is not available over an NVR portal call\"); } }",
+    "return new P().nvr();",
+  ].join("\n");
+  const { src, changed } = patchSdk(`${BETA}\n${nvr}`);
+  assert.equal(changed, true);
+  const body = src.slice(src.indexOf("class P"));
+  const run = () => new Function(body)();
+  const prev = process.env.NVR_WARM_TIMEOUT_MS;
+  try {
+    delete process.env.NVR_WARM_TIMEOUT_MS;
+    assert.equal(run(), 45000);
+    process.env.NVR_WARM_TIMEOUT_MS = "60000";
+    assert.equal(run(), 60000);
+    process.env.NVR_WARM_TIMEOUT_MS = "";
+    assert.equal(run(), undefined); // the SDK's own 20 s
+  } finally {
+    if (prev === undefined) delete process.env.NVR_WARM_TIMEOUT_MS;
+    else process.env.NVR_WARM_TIMEOUT_MS = prev;
+  }
+  assert.equal(patchSdk(src).changed, false); // idempotent
+});

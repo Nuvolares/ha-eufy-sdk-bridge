@@ -10,6 +10,10 @@
 //    mains model. A wired doorbell with a backup cell (a T8214 on a transformer) then gets every battery
 //    rule: a 45 s live budget, no HLS in HA, no live stills. POWER_MAINS_MODELS (default "", none) makes
 //    the listed models "wired". Only the tier changes: the battery-level properties keep their own check.
+// 3. A camera behind the NVR gets the SDK's default 20 s to send its first live frame, while the SDK's
+//    other portal call already gets 45 s. A battery camera woken through the NVR (an E50 in the cold)
+//    often needs longer, so "Take screenshot" and live view failed twice in a row. NVR_WARM_TIMEOUT_MS
+//    (default 45000, read at RUNTIME) sets that deadline; "" or 0 keeps the SDK's 20 s.
 // Set any of these variables to "" to restore the SDK's own list without rebuilding.
 //
 // Run after `npm install`: `node scripts/patch-sdk.mjs`. Idempotent. Exits non-zero when the SDK no
@@ -19,6 +23,8 @@ import { fileURLToPath } from "node:url";
 
 export const MEDIA_MARKER = "__FORK_NVR_EXTRA_MEDIA_MODELS";
 export const MAINS_MARKER = "__FORK_POWER_MAINS_MODELS";
+export const WARM_MARKER = "/*__FORK_NVR_WARM_TIMEOUT_MS*/";
+const NVR_RECORD_ERROR = '"record is not available over an NVR portal call")';
 const SDK_BUNDLE = new URL("../node_modules/@mega-yfue/eufy-sdk/dist/index.js", import.meta.url);
 const file = process.argv[2] ?? fileURLToPath(SDK_BUNDLE);
 
@@ -46,12 +52,22 @@ function widen(src, name, marker, envName) {
   return { src: src.replace(re, () => modelSet(marker, envName) + fn), found: true, changed: true };
 }
 
+/** Give the NVR's per-camera media call the warm-up deadline in NVR_WARM_TIMEOUT_MS (default 45 s). */
+function patchNvrWarm(src) {
+  if (src.includes(WARM_MARKER)) return { src, found: true, changed: false };
+  if (!src.includes(NVR_RECORD_ERROR)) return { src, found: false, changed: false };
+  const deadline = `${WARM_MARKER} (Number(process.env.NVR_WARM_TIMEOUT_MS ?? "45000") || void 0)`;
+  const patched = NVR_RECORD_ERROR.replace(/\)$/, `, ${deadline})`);
+  return { src: src.replace(NVR_RECORD_ERROR, () => patched), found: true, changed: true };
+}
+
 export function patchSdk(src) {
   const media = widen(src, "isNvrMediaCamera", MEDIA_MARKER, "NVR_EXTRA_MEDIA_MODELS");
   if (!media.found)
     throw new Error("isNvrMediaCamera not found in the SDK bundle — the SDK changed; update this patch");
   const power = patchPowerTier(media.src);
-  return { src: power.src, changed: media.changed || power.changed };
+  const warm = patchNvrWarm(power.src);
+  return { src: warm.src, changed: media.changed || power.changed || warm.changed };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
@@ -59,7 +75,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const { src, changed } = patchSdk(readFileSync(file, "utf8"));
     if (changed) writeFileSync(file, src, "utf8");
     const power = src.includes(MAINS_MARKER) ? "with" : "WITHOUT (no cameraPowerTier in this SDK)";
-    console.log(`[patch-sdk] ${changed ? "patched" : "already patched"} ${power} the mains-model list: ${file}`);
+    const warm = src.includes(WARM_MARKER) ? "with" : "WITHOUT (no NVR media call in this SDK)";
+    console.log(
+      `[patch-sdk] ${changed ? "patched" : "already patched"} ${power} the mains-model list, ${warm} the NVR warm-up deadline: ${file}`,
+    );
   } catch (e) {
     console.error(`[patch-sdk] ${e.message}`);
     process.exit(1);
