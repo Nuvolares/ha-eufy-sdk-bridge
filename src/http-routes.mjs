@@ -14,6 +14,7 @@ import { onBatteryPower } from "./power.mjs";
 import { storedThumbnailSeenAt } from "./stored-thumbnail.mjs";
 import { redactSecrets } from "./redact.mjs";
 import { cameraViews, cameraView, requestedView } from "./camera-views.mjs";
+import { SECOND_TRY_KEYFRAME_MS } from "./screenshot.mjs";
 
 function json(res, code, body) {
   const s = redactSecrets(JSON.stringify(body));
@@ -24,8 +25,9 @@ function json(res, code, body) {
 // Throttle the go2rtc consumer probe per device (a stream can be re-requested on a tight retry loop).
 // `0` disables the probe; the immediate-requester line still logs on every request.
 const STREAM_CONSUMER_LOG_MS = Number(process.env.BRIDGE_STREAM_CONSUMER_LOG_MS ?? 15000);
-// [fork] How long the second try of a battery camera's mode=live still waits for a clean keyframe.
-export const SECOND_TRY_KEYFRAME_MS = 40000;
+// [fork] How long the second try of a battery camera's mode=live still waits for a clean keyframe (shared
+// with "Take screenshot", which defines it).
+export { SECOND_TRY_KEYFRAME_MS };
 
 /** True for the SDK's "the station's P2P session never connected" (StationUnreachableError / session timeout). */
 function isUnreachable(e) {
