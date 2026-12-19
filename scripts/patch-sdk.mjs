@@ -17,6 +17,12 @@
 //    other portal call already gets 45 s. A battery camera woken through the NVR (an E50 in the cold)
 //    often needs longer, so "Take screenshot" and live view failed twice in a row. NVR_WARM_TIMEOUT_MS
 //    (default 45000, read at RUNTIME) sets that deadline; "" or 0 keeps the SDK's 20 s.
+// 5. A camera's siren ("trigger"/"stop" alarm) behind a T8N00 NVR is sent as a raw P2P int-string, but the
+//    bridge reaches those cameras only over the NVR's RTC portal channel, which takes set-payload/set-json
+//    only: every siren failed with "p2p-int-string is not routable over the RTC control channel". The SDK
+//    already has the portal form (SET_DEVS_TONE_FILE as a set-payload with username) for cameras behind a
+//    HomeBase S1 Pro; NVR_SIREN_PORTAL (default "1", read at RUNTIME) uses it behind an NVR S4 too
+//    (station deviceType 300). "" or 0 keeps the SDK's P2P form.
 // Set any of these variables to "" to restore the SDK's own list without rebuilding.
 //
 // Run after `npm install`: `node scripts/patch-sdk.mjs`. Idempotent. Exits non-zero when the SDK no
@@ -29,6 +35,8 @@ export const MEDIA_MARKER = "__FORK_NVR_EXTRA_MEDIA_MODELS";
 export const DUAL_LENS_MARKER = "__FORK_NVR_DUAL_LENS_MODELS";
 export const MAINS_MARKER = "__FORK_POWER_MAINS_MODELS";
 export const WARM_MARKER = "/*__FORK_NVR_WARM_TIMEOUT_MS*/";
+export const SIREN_MARKER = "/*__FORK_NVR_SIREN_PORTAL*/";
+const CAMERA_ALARM_HEAD = "function cameraAlarm(seconds, ctx) {\n  if (isStation9000({ deviceType: ctx.stationDeviceType })) {";
 const NVR_RECORD_ERROR = '"record is not available over an NVR portal call")';
 const SDK_BUNDLE = new URL("../node_modules/@mega-yfue/eufy-sdk/dist/index.js", import.meta.url);
 const file = process.argv[2] ?? fileURLToPath(SDK_BUNDLE);
@@ -66,6 +74,15 @@ function patchNvrWarm(src) {
   return { src: src.replace(NVR_RECORD_ERROR, () => patched), found: true, changed: true };
 }
 
+/** Send a camera siren behind an NVR S4 (deviceType 300) in the portal set-payload form (NVR_SIREN_PORTAL). */
+function patchNvrSiren(src) {
+  if (src.includes(SIREN_MARKER)) return { src, found: true, changed: false };
+  if (!src.includes(CAMERA_ALARM_HEAD)) return { src, found: false, changed: false };
+  const nvr = `${SIREN_MARKER} (ctx.stationDeviceType === 300 && !["", "0"].includes(process.env.NVR_SIREN_PORTAL ?? "1"))`;
+  const patched = CAMERA_ALARM_HEAD.replace("{ deviceType: ctx.stationDeviceType })) {", `{ deviceType: ctx.stationDeviceType }) || ${nvr}) {`);
+  return { src: src.replace(CAMERA_ALARM_HEAD, () => patched), found: true, changed: true };
+}
+
 export function patchSdk(src) {
   const media = widen(src, "isNvrMediaCamera", MEDIA_MARKER, "NVR_EXTRA_MEDIA_MODELS");
   if (!media.found)
@@ -73,7 +90,8 @@ export function patchSdk(src) {
   const dual = widen(media.src, "isNvrDualLensCamera", DUAL_LENS_MARKER, "NVR_DUAL_LENS_MODELS");
   const power = patchPowerTier(dual.src);
   const warm = patchNvrWarm(power.src);
-  return { src: warm.src, changed: media.changed || dual.changed || power.changed || warm.changed };
+  const siren = patchNvrSiren(warm.src);
+  return { src: siren.src, changed: media.changed || dual.changed || power.changed || warm.changed || siren.changed };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
@@ -83,8 +101,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const dual = src.includes(DUAL_LENS_MARKER) ? "with" : "WITHOUT (no isNvrDualLensCamera in this SDK)";
     const power = src.includes(MAINS_MARKER) ? "with" : "WITHOUT (no cameraPowerTier in this SDK)";
     const warm = src.includes(WARM_MARKER) ? "with" : "WITHOUT (no NVR media call in this SDK)";
+    const siren = src.includes(SIREN_MARKER) ? "with" : "WITHOUT (no camera alarm in this SDK)";
     console.log(
-      `[patch-sdk] ${changed ? "patched" : "already patched"} ${dual} the dual-lens list, ${power} the mains-model list, ${warm} the NVR warm-up deadline: ${file}`,
+      `[patch-sdk] ${changed ? "patched" : "already patched"} ${dual} the dual-lens list, ${power} the mains-model list, ${warm} the NVR warm-up deadline, ${siren} the NVR siren portal form: ${file}`,
     );
   } catch (e) {
     console.error(`[patch-sdk] ${e.message}`);

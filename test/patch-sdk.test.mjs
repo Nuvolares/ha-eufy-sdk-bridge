@@ -146,3 +146,39 @@ test("[fork] the NVR media call gets the NVR_WARM_TIMEOUT_MS warm-up deadline (4
   }
   assert.equal(patchSdk(src).changed, false); // idempotent
 });
+
+const ALARM = [
+  "var isStation9000 = (ctx) => ctx.deviceType === 27;",
+  "function setPayload(cmd, payload) { return { kind: \"set-payload\", cmd, payload }; }",
+  "function cameraAlarm(seconds, ctx) {",
+  "  if (isStation9000({ deviceType: ctx.stationDeviceType })) {",
+  "    return setPayload(1202, { time_out: seconds, type: 10, channel: ctx.channel, username: ctx.accountName });",
+  "  }",
+  "  return { kind: \"p2p-int-string\", cmd: 1202, value: seconds };",
+  "}",
+].join("\n");
+
+function loadAlarm(src) {
+  return new Function(`${src.replace("export { isNvrMediaCamera };", "")}\nreturn cameraAlarm;`)();
+}
+
+test("[fork] a camera siren behind an NVR S4 uses the portal set-payload form; NVR_SIREN_PORTAL=0 restores P2P", () => {
+  const { src } = patchSdk(`${BETA}\n${ALARM}`);
+  assert.match(src, /__FORK_NVR_SIREN_PORTAL/);
+  assert.equal(patchSdk(src).changed, false);
+  const alarm = loadAlarm(src);
+  const ctx = { stationDeviceType: 300, channel: 3, accountName: "x" };
+  const prev = process.env.NVR_SIREN_PORTAL;
+  try {
+    delete process.env.NVR_SIREN_PORTAL;
+    assert.deepEqual(alarm(30, ctx), { kind: "set-payload", cmd: 1202, payload: { time_out: 30, type: 10, channel: 3, username: "x" } });
+    assert.equal(alarm(0, ctx).kind, "set-payload");
+    assert.equal(alarm(30, { stationDeviceType: 1 }).kind, "p2p-int-string");
+    assert.equal(alarm(30, { stationDeviceType: 27, channel: 0 }).kind, "set-payload");
+    process.env.NVR_SIREN_PORTAL = "0";
+    assert.equal(alarm(30, ctx).kind, "p2p-int-string");
+  } finally {
+    if (prev === undefined) delete process.env.NVR_SIREN_PORTAL;
+    else process.env.NVR_SIREN_PORTAL = prev;
+  }
+});
